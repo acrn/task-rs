@@ -1,4 +1,4 @@
-use chrono::{DateTime, Local, TimeDelta};
+use chrono::{DateTime, Datelike, Local, NaiveDate, NaiveTime, TimeDelta, Weekday};
 use clap::{Parser, Subcommand};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -134,6 +134,53 @@ fn edit_in_editor(initial_content: &str) -> String {
     content.trim().to_string()
 }
 
+fn parse_due(s: &str) -> Result<DateTime<Local>, String> {
+    let s_lower = s.trim().to_lowercase();
+    let now = Local::now();
+    let today = now.date_naive();
+
+    // Default to 17:00:00 UTC (Zulu) as requested
+    let default_time = NaiveTime::from_hms_opt(17, 0, 0).unwrap();
+
+    // 1. Handle named relative days
+    let target_date = match s_lower.as_str() {
+        "today" => Some(today),
+        "tomorrow" => Some(today + TimeDelta::try_days(1).unwrap()),
+        "monday" => Some(next_weekday(today, Weekday::Mon)),
+        "tuesday" => Some(next_weekday(today, Weekday::Tue)),
+        "wednesday" => Some(next_weekday(today, Weekday::Wed)),
+        "thursday" => Some(next_weekday(today, Weekday::Thu)),
+        "friday" => Some(next_weekday(today, Weekday::Fri)),
+        "saturday" => Some(next_weekday(today, Weekday::Sat)),
+        "sunday" => Some(next_weekday(today, Weekday::Sun)),
+        _ => None,
+    };
+
+    if let Some(date) = target_date {
+        return Ok(date.and_time(default_time).and_utc().with_timezone(&Local));
+    }
+
+    // 2. Handle ISO Date format (YYYY-MM-DD) -> Pad with 17:00:00Z
+    if let Ok(date) = NaiveDate::parse_from_str(&s_lower, "%Y-%m-%d") {
+        return Ok(date.and_time(default_time).and_utc().with_timezone(&Local));
+    }
+
+    // 3. Fallback: Parse as a full, explicit RFC3339 string
+    DateTime::parse_from_rfc3339(s)
+        .map(|dt| dt.with_timezone(&Local))
+        .map_err(|e| format!("Could not parse date '{}': {}", s, e))
+}
+
+fn next_weekday(today: NaiveDate, target: Weekday) -> NaiveDate {
+    let today_wk = today.weekday();
+    // Calculates days ahead (0..=6)
+    let mut days = target.number_from_monday() as i32 - today_wk.number_from_monday() as i32;
+    if days < 0 {
+        days += 7;
+    }
+    today + TimeDelta::try_days(days as i64).unwrap()
+}
+
 fn main() {
     let cli = Cli::parse();
     let mut tasks = load_tasks();
@@ -156,13 +203,16 @@ fn main() {
                 desc = edit_in_editor(&desc);
             }
 
-            // Note: Rust Chrono doesn't have a built-in "human" parser like nushell.
-            // We expect standard formats like RFC3339 for this translation.
-            let parsed_due = due.map(|d| {
-                DateTime::parse_from_rfc3339(&d)
-                    .unwrap()
-                    .with_timezone(&Local)
-            });
+            let parsed_due = match due {
+                Some(d) => match parse_due(&d) {
+                    Ok(dt) => Some(dt),
+                    Err(e) => {
+                        eprintln!("Error: {}", e);
+                        return;
+                    }
+                },
+                None => None,
+            };
 
             let task = Task {
                 id: Uuid::new_v4(),
