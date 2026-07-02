@@ -341,7 +341,7 @@ fn main() {
             let display_tasks: Vec<_> = tasks
                 .iter()
                 .enumerate()
-                .filter(|(_, t)| category.is_none() || t.category == *category)
+                .filter(|(_, t)| category.is_none() || t.category.as_ref() == category.as_ref())
                 .collect();
 
             // Subgraphs
